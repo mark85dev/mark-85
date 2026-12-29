@@ -8,6 +8,7 @@ on:
 jobs:
   build:
     runs-on: ubuntu-22.04
+
     steps:
       - name: Zabrat kod
         uses: actions/checkout@v4
@@ -26,7 +27,7 @@ jobs:
       - name: Sistemnye pakety
         run: |
           sudo apt-get update
-          sudo apt-get install -y git zip unzip autoconf libtool pkg-config zlib1g-dev libncurses5-dev libncursesw5-dev libtinfo5 cmake libffi-dev libssl-dev build-essential ccache
+          sudo apt-get install -y git zip unzip autoconf libtool pkg-config zlib1g-dev libncurses5-dev libncursesw5-dev libtinfo5 cmake libffi-dev libssl-dev
 
       - name: Ustanovit Buildozer
         run: |
@@ -38,34 +39,57 @@ jobs:
         run: |
           if [ ! -f buildozer.spec ]; then
             buildozer init
-            echo "Spec sozdan zanovo"
+            echo "SPEC SOZDAN"
           else
-            echo "Ispolzuem spec iz repozitoriya"
+            echo "SPEC UZHE EST, ISPOLZUEM EGO"
           fi
 
       - name: Pravka spec
         run: |
-          python3 - <<'EOF'
+          python3 - <<'PYEOF'
           import re
           p = 'buildozer.spec'
-          s = open(p, encoding='utf-8').read()
-          s2 = re.sub(r'(?m)^\s*#?\s*android\.build_tools_version\s*=.*$', 'android.build_tools_version = 34.0.0', s)
-          if 'android.build_tools_version = 34.0.0' not in s2:
-              s2 = s2.replace('[app]', '[app]\nandroid.build_tools_version = 34.0.0', 1)
-          open(p, 'w', encoding='utf-8').write(s2)
-          print('STROKA POSLE PRAVKI:')
-          for line in s2.splitlines():
-              if 'build_tools_version' in line:
-                  print(line)
-          EOF
+          text = open(p, encoding='utf-8').read()
+          lines = text.splitlines()
+          out = []
+          in_app = False
+          found_app = False
+          for line in lines:
+              if line.strip().lower() == '[app]':
+                  in_app = True
+                  found_app = True
+                  out.append(line)
+                  continue
+              if line.startswith('[') and line.strip().endswith(']'):
+                  in_app = False
+              if in_app and re.match(r'\s*#\s*android\.build_tools_version', line):
+                  continue
+              if in_app and re.match(r'\s*android\.build_tools_version', line):
+                  continue
+              out.append(line)
+          assert found_app, 'SEKCIYA [app] NE NAYDENA V SPECE'
+          final = []
+          done = False
+          for line in out:
+              final.append(line)
+              if not done and line.strip().lower() == '[app]':
+                  final.append('android.build_tools_version = 34.0.0')
+                  done = True
+          open(p, 'w', encoding='utf-8').write('\n'.join(final) + '\n')
+          print('PROVERKA SPEC:')
+          for l in final:
+              if 'build_tools_version' in l:
+                  print('  ', l)
+          PYEOF
 
       - name: Sborka APK
         run: |
-          buildozer -v android debug > build.log 2>&1 || {
+          set -o pipefail
+          buildozer -v android debug 2>&1 | tee build.log || {
             echo "GDE OSIBKA"
-            grep -n -iE "error|failed|exception|Failed to find" build.log | tail -40 || true
-            echo "POSLEDNIE STROKI:"
-            tail -60 build.log
+            grep -n -i -E "error|failed|exception|Traceback" build.log | tail -40
+            echo "POSLEDNIE 50 STROK LOGA"
+            tail -50 build.log
             echo "KONEC LOGA"
             exit 1
           }
