@@ -23,6 +23,12 @@ jobs:
       - name: Ustanovit Buildozer
         run: pip install buildozer cython==0.29.33
 
+      - name: Sozdat spec
+        run: if [ ! -f buildozer.spec ]; then buildozer init; fi
+
+      - name: Pravka spec
+        run: sed -i 's/^#android.build_tools_version = .*/android.build_tools_version = 34.0.0/' buildozer.spec
+
       - name: Sborka APK
         run: yes | buildozer android debug
 
