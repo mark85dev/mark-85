@@ -8,7 +8,6 @@ on:
 jobs:
   build:
     runs-on: ubuntu-22.04
-
     steps:
       - name: Zabrat kod
         uses: actions/checkout@v4
@@ -27,77 +26,58 @@ jobs:
       - name: Sistemnye pakety
         run: |
           sudo apt-get update
-          sudo apt-get install -y git zip unzip openjdk-17-jdk python3-pip autoconf libtool pkg-config zlib1g-dev libncurses5-dev libncursesw5-dev libtinfo5 cmake libffi-dev libssl-dev build-essential ccache
+          sudo apt-get install -y git zip unzip openjdk-17-jdk autoconf libtool pkg-config zlib1g-dev libncurses5-dev libncursesw5-dev libtinfo5 cmake libffi-dev libssl-dev build-essential ccache
 
       - name: Ustanovit Buildozer
-        run: |
-          pip install --upgrade pip setuptools wheel
-          pip install buildozer==1.5.1 cython==0.29.33 virtualenv
-          buildozer --version
+        run: pip install buildozer==1.5.0 cython==0.29.33 virtualenv
 
       - name: Sozdat spec
         run: |
           if [ ! -f buildozer.spec ]; then
             buildozer init
-            echo "SPEC SOZDAN"
+            echo "Spec sozdan"
           else
-            echo "SPEC UJE EST - ISPOLZUEM EGO"
+            echo "Ispolzuem suschestvuyushchiy buildozer.spec"
           fi
 
       - name: Pravka spec
         run: |
-          python3 - <<'EOF'
-          import re
-
-          path = 'buildozer.spec'
-          with open(path, 'r', encoding='utf-8') as f:
-              lines = f.readlines()
-
+          python - <<'EOF'
+          p = 'buildozer.spec'
+          with open(p, encoding='utf-8') as f:
+              text = f.read()
+          lines = [l for l in text.splitlines() if 'build_tools_version' not in l]
           out = []
-          in_app = False
           inserted = False
-          for line in lines:
-              s = line.strip()
-              if s.startswith('['):
-                  if in_app and not inserted:
-                      out.append('android.build_tools_version = 34.0.0\n')
-                      inserted = True
-                  in_app = (s == '[app]')
-              if in_app and 'build_tools_version' in s:
-                  continue
-              out.append(line)
-
-          if in_app and not inserted:
-              out.append('android.build_tools_version = 34.0.0\n')
-              inserted = True
-
-          with open(path, 'w', encoding='utf-8') as f:
-              f.writelines(out)
-
-          print('PROVERKA SPEC:')
-          with open(path, 'r', encoding='utf-8') as f:
-              for l in f:
-                  if 'build_tools_version' in l:
-                      print(l.strip())
+          for l in lines:
+              out.append(l)
+              if not inserted and l.strip() == '[app]':
+                  out.append('android.build_tools_version = 34.0.0')
+                  inserted = True
+          if not inserted:
+              raise SystemExit('NET RAZDELA [app] - etogo ne dolzhno byt, soobshchite AAlise')
+          with open(p, 'w', encoding='utf-8') as f:
+              f.write('\n'.join(out) + '\n')
           EOF
+          echo "PROVERKA SPEC: android.build_tools_version = 34.0.0"
+          grep -n "build_tools_version" buildozer.spec || echo "STRANA NE NAYDENA"
 
       - name: Sborka APK
         run: |
-          buildozer android debug > build.log 2>&1 || true
-          if ls bin/*.apk 1> /dev/null 2>&1; then
-            echo "APK SOBRAN:"
-            ls -la bin/
-          else
-            echo "Sborka ne udalas"
+          set +e
+          buildozer -v android debug 2>&1 | tee build.log
+          exit_code=${PIPESTATUS[0]}
+          if [ "$exit_code" -ne 0 ]; then
             echo "GDE OSIBKA"
-            grep -i -E "error|failed|exception" build.log | tail -n 40 || true
+            grep -iE "error|failed|exception" build.log | tail -n 30
             echo "POSLEDNIE 50 STROK LOGA"
-            tail -n 50 build.log || true
+            tail -n 50 build.log
             echo "KONEC LOGA"
             exit 1
           fi
 
       - name: Sohranit APK
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: mark85-apk
