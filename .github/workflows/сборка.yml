@@ -18,41 +18,57 @@ jobs:
           python-version: '3.10'
 
       - name: Ustanovit Java
-        run: sudo apt-get update && sudo apt-get install -y openjdk-17-jdk
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
 
       - name: Sistemnye pakety
-        run: sudo apt-get install -y cmake libffi-dev libssl-dev pkg-config
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y git zip unzip autoconf libtool pkg-config zlib1g-dev libncurses5-dev libncursesw5-dev libtinfo5 cmake libffi-dev libssl-dev build-essential ccache
 
       - name: Ustanovit Buildozer
-        run: pip install buildozer cython==0.29.33
+        run: |
+          pip install --upgrade pip
+          pip install cython==0.29.33
+          pip install buildozer
 
       - name: Sozdat spec
         run: |
-          if [ -f buildozer.spec ]; then
-            echo "Spec est - ispolzuem ego"
-          else
+          if [ ! -f buildozer.spec ]; then
             buildozer init
+            echo "Spec sozdan zanovo"
+          else
+            echo "Ispolzuem spec iz repozitoriya"
           fi
 
       - name: Pravka spec
         run: |
-          echo "Do pravki:"
-          (grep -n "build_tools_version" buildozer.spec) || echo "stroka ne naidena"
-          sed -i '/build_tools_version/d' buildozer.spec
-          echo "android.build_tools_version = 34.0.0" >> buildozer.spec
-          echo "Posle pravki:"
-          grep -n "build_tools_version" buildozer.spec
+          python3 - <<'EOF'
+          import re
+          p = 'buildozer.spec'
+          s = open(p, encoding='utf-8').read()
+          s2 = re.sub(r'(?m)^\s*#?\s*android\.build_tools_version\s*=.*$', 'android.build_tools_version = 34.0.0', s)
+          if 'android.build_tools_version = 34.0.0' not in s2:
+              s2 = s2.replace('[app]', '[app]\nandroid.build_tools_version = 34.0.0', 1)
+          open(p, 'w', encoding='utf-8').write(s2)
+          print('STROKA POSLE PRAVKI:')
+          for line in s2.splitlines():
+              if 'build_tools_version' in line:
+                  print(line)
+          EOF
 
       - name: Sborka APK
         run: |
-          yes | buildozer android debug 2>&1 | tee build.log
-          RC=${PIPESTATUS[0]}
-          if [ $RC -ne 0 ]; then
+          buildozer -v android debug > build.log 2>&1 || {
             echo "GDE OSIBKA"
-            grep -iE "error|exception|failed" build.log | tail -40
+            grep -n -iE "error|failed|exception|Failed to find" build.log | tail -40 || true
+            echo "POSLEDNIE STROKI:"
+            tail -60 build.log
             echo "KONEC LOGA"
-          fi
-          exit $RC
+            exit 1
+          }
 
       - name: Sohranit APK
         uses: actions/upload-artifact@v4
