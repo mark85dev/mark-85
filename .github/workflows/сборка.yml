@@ -26,9 +26,8 @@ jobs:
 
       - name: Ustanovit instrumenty
         run: |
-          pip install buildozer==1.5.1
+          pip install buildozer==1.5.0
           pip install cython==0.29.36
-          echo "VERSIYA BUILDOZER:"
           buildozer --version
 
       - name: Pravit spec
@@ -40,21 +39,29 @@ jobs:
           sed -i '/android.accept_sdk_license/d' "$SPECK"
           sed -i '/\[app\]/a android.skip_update = True' "$SPECK"
           sed -i '/\[app\]/a android.accept_sdk_license = True' "$SPECK"
+          sed -i '/\[app\]/a android.build_tools_version = 37.0.0' "$SPECK"
           echo "STROKI SPEK:"
-          grep -n "skip_update\|accept_sdk_license\|build_tools_version" "$SPECK"
+          grep -n "build_tools_version\|skip_update\|accept_sdk_license" "$SPECK"
+          if ! grep -q "^android.build_tools_version = 37.0.0" "$SPECK"; then
+            echo "PRISTAVKA 37.0.0 NE VSTALA"
+            exit 1
+          fi
 
       - name: Paton buildozer
         run: |
           BZ_DIR=$(python -c "import buildozer, os; print(os.path.dirname(buildozer.__file__))")
           echo "PAPKA BUILDOZER: $BZ_DIR"
-          if grep -rl "38.0.0rc" "$BZ_DIR" >/dev/null 2>&1; then
-            grep -rl "38.0.0rc" "$BZ_DIR" | xargs sed -i 's/38\.0\.0rc[0-9]*/37.0.0/g'
-            echo "PATON PRIMENEN: rc zamenen na 37.0.0"
+          echo "STROKI VERSII DO PATONA:"
+          grep -rn "build_tools_version" "$BZ_DIR/targets/android.py" | head -n 5
+          sed -i 's/38\.0\.0rc[0-9]*/37.0.0/g' "$BZ_DIR/targets/android.py"
+          echo "STROKI VERSII POSLE PATONA:"
+          grep -rn "build_tools_version" "$BZ_DIR/targets/android.py" | head -n 5
+          if grep -q "38.0.0rc" "$BZ_DIR/targets/android.py"; then
+            echo "RC VYZHIL"
+            exit 1
           else
-            echo "PATON NE NUZHEN: rc v kode net"
+            echo "RC UBITY"
           fi
-          echo "VERSII BUILD-TOOLS V KODE POSLE PATONA:"
-          grep -rhoE "build-tools;[0-9.]+" "$BZ_DIR" | sort -u
 
       - name: Predustanovit stabilnye build-tools
         run: |
@@ -73,18 +80,17 @@ jobs:
           echo "USTANOVLENNYE BUILD-TOOLS:"
           ls "$SDK_ROOT/build-tools/"
           if [ ! -f "$SDK_ROOT/build-tools/37.0.0/android.jar" ]; then
-            echo "OSHIBKA: android.jar NE NAIDEN, SDK ne gotov"
+            echo "NET ANDROID.JAR"
             exit 1
           fi
-          echo "PROVERKA OK: build-tools 37.0.0 gotovy"
+          echo "SDK GOTOV"
 
       - name: SBORKA APK
         run: |
-          set -o pipefail
           set +e
+          set -o pipefail
           export ANDROID_SDK_ROOT="$HOME/.buildozer/android/platform/android-sdk"
           export PATH="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin:$PATH"
-          echo "START SBORKI"
           buildozer -v android debug 2>&1 | tee build.log
           STATUS=$?
           echo "STATUS=$STATUS"
@@ -107,7 +113,7 @@ jobs:
             bin/*.aab
           if-no-files-found: ignore
 
-      - name: Sohranit polnyi log
+      - name: Sohranit polny log
         if: always()
         uses: actions/upload-artifact@v4
         with:
