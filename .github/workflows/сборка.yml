@@ -26,7 +26,7 @@ jobs:
       - name: Sistemnye pakety
         run: |
           sudo apt-get update
-          sudo apt-get install -y autoconf automake libtool pkg-config zlib1g-dev libncurses-dev libffi-dev libssl-dev cmake build-essential git zip unzip
+          sudo apt-get install -y autoconf automake ccache cmake gettext git libffi-dev libltdl-dev libtool libncurses-dev make ninja-build patch pkg-config python3-dev unzip zip zlib1g-dev
 
       - name: Ustanovit Buildozer
         run: |
@@ -38,73 +38,82 @@ jobs:
             buildozer init
             echo "SPEC SOZDAN"
           else
-            echo "SPEC UZE EST"
+            echo "SPEC UZHE EST, INIT PROPUSKAM"
           fi
 
       - name: Pravka spec
         run: |
-          python3 - <<'PYEOF'
-          import sys
-          p = 'buildozer.spec'
-          text = open(p, encoding='utf-8').read()
-          lines = [l for l in text.split('\n') if 'build_tools_version' not in l]
-          lines = [l for l in lines if not l.strip().startswith('android.accept_sdk_license')]
-          out = []
-          in_app = False
-          req_done = False
-          for ln in lines:
-              st = ln.strip()
-              if st.startswith('['):
-                  in_app = (st == '[app]')
-              if in_app and not req_done and (st.startswith('requirements =') or st.startswith('requirements=')):
-                  val = st.split('=', 1)[1].strip().lstrip('#').strip()
-                  items = [x.strip() for x in val.split(',') if x.strip()]
-                  items = [x for x in items if x not in ('python3', 'hostpython3') and not x.startswith('python3==') and not x.startswith('hostpython3==')]
-                  if 'kivy' not in items:
-                      items.append('kivy')
-                  items = ['python3==3.11.9', 'hostpython3==3.11.9'] + items
-                  out.append('requirements = ' + ','.join(items))
-                  req_done = True
-                  continue
-              out.append(ln)
-          if not req_done:
-              for i, ln in enumerate(out):
-                  if ln.strip() == '[app]':
-                      out[i+1:i+1] = ['requirements = python3==3.11.9,hostpython3==3.11.9,kivy']
-                      req_done = True
-                      break
-          new_out = []
-          for ln in out:
-              new_out.append(ln)
-              if ln.strip() == '[app]':
-                  new_out.append('android.build_tools_version = 34.0.0')
-                  new_out.append('android.accept_sdk_license = True')
-          open(p, 'w', encoding='utf-8').write('\n'.join(new_out))
-          check = open(p, encoding='utf-8').read()
+          python3 << 'EOF'
+          import re, sys
+
+          with open('buildozer.spec', encoding='utf-8') as f:
+              lines = f.readlines()
+
+          # 1) vse starye stroki nuzhnyh klyuchej ubiraem
+          patterns = [
+              r'^android\.build_tools_version\s*=',
+              r'^android\.accept_sdk_license\s*=',
+              r'^p4a\.python_version\s*=',
+              r'^requirements\s*=',
+          ]
+          lines = [l for l in lines if not any(re.match(p, l) for p in patterns)]
+
+          # 2) vstavljaem svezhie stroki srazu posle zagolovka [app]
+          idx_app = next(i for i, l in enumerate(lines) if l.strip() == '[app]')
+          new_keys = [
+              'android.build_tools_version = 34.0.0\n',
+              'android.accept_sdk_license = True\n',
+              'requirements = python3==3.11.9,hostpython3==3.11.9,kivy,requests\n',
+              'p4a.python_version = 3.11\n',
+          ]
+          lines[idx_app+1:idx_app+1] = new_keys
+
+          with open('buildozer.spec', 'w', encoding='utf-8') as f:
+              f.writelines(lines)
+
+          # 3) proverka: kazhdyj klyuch dolzhen vstretitsya ROVEN odin raz
+          with open('buildozer.spec', encoding='utf-8') as f:
+              text = f.read()
           print('PROVERKA SPEC:')
           ok = True
-          for key in ('android.build_tools_version = 34.0.0', 'android.accept_sdk_license = True', 'python3==3.11.9'):
-              if key not in check:
-                  print('NET: ' + key)
+          for key in ['android.build_tools_version', 'android.accept_sdk_license',
+                      'p4a.python_version', 'requirements']:
+              cnt = len(re.findall(r'^' + re.escape(key) + r'\s*=', text, re.M))
+              print(f'{key}: vstrechaetsya {cnt} raz')
+              if cnt != 1:
                   ok = False
-          print('PRAVKA OK' if ok else 'PRAVKA FAIL')
-          sys.exit(0 if ok else 1)
-          PYEOF
+          # kivy dolzhen byt v requirements ROVEN odin raz
+          req_line = [l for l in text.splitlines() if l.startswith('requirements =')][0]
+          kivy_cnt = len(re.findall(r'\bkivy\b', req_line))
+          print(f'kivy v requirements: {kivy_cnt} raz')
+          if kivy_cnt != 1:
+              ok = False
+          if not ok:
+              print('PRAVKA PROVALILA PROVERKU')
+              sys.exit(1)
+          print('PRAVKA OK')
+          EOF
 
       - name: Sborka APK
         run: |
           set -o pipefail
           buildozer -v android debug 2>&1 | tee build.log
           STATUS=$?
-          if [ "$STATUS" -ne 0 ]; then
-            echo "GDE OSIBKA"
-            grep -nEi "error|failed|exception|not found|no such|unable|could not" build.log | tail -60
+          set +e
+          if [ $STATUS -ne 0 ]; then
+            echo "GDE OSIBKA:"
+            grep -iE "error|failed|exception|not found|no such|unable|could not" build.log | tail -n 30
+            echo "POSLEDNIE STROKI LOGA:"
+            grep -v " = " build.log | tail -n 50
             echo "KONEC LOGA"
             exit 1
           fi
 
       - name: Sohranit APK
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: mark85-apk
-          path: bin/*.apk
+          path: |
+            bin/*.apk
+            build.log
