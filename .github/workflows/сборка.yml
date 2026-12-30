@@ -28,20 +28,27 @@ jobs:
         run: |
           pip install buildozer==1.5.0
           pip install cython==0.29.36
-          echo "VERSIYA BUILDOZER:"
           buildozer --version
+
+      - name: Ustanovit avtomatiki sborki
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y autoconf automake libtool pkg-config m4
+          echo "VERSIYA INSTRUMENTOV:"
+          autoconf --version | head -n 1
+          automake --version | head -n 1
+          libtoolize --version | head -n 1
 
       - name: Pravit spec
         run: |
           SPECK=buildozer.spec
           if [ ! -f "$SPECK" ]; then echo "NET SPEK FAILA"; exit 1; fi
-          # Ubiraem zapret na ustanovku SDK: on meshal buildozer dostavat' komponenty
           sed -i '/android.skip_update/d' "$SPECK"
-          # Litsenzii prinimaem avtomatom, chtoby sdkmanager ne sprashival voprosy
           sed -i '/android.accept_sdk_license/d' "$SPECK"
           sed -i '/\[app\]/a android.accept_sdk_license = True' "$SPECK"
           echo "STROKI SPEK:"
-          grep -n "skip_update\|accept_sdk_license" "$SPECK" || echo "SKIP_UPDATE UBIRAYETSYA CHISTO"
+          grep -n "accept_sdk_license" "$SPECK"
+          if ! grep -q "^android.accept_sdk_license = True" "$SPECK"; then echo "PRISTAVKA NE VSTALA"; exit 1; fi
 
       - name: SBORKA APK
         run: |
@@ -69,7 +76,7 @@ jobs:
             bin/*.aab
           if-no-files-found: ignore
 
-      - name: Sohranit polnyi log
+      - name: Sohranit polny log
         if: always()
         uses: actions/upload-artifact@v4
         with:
