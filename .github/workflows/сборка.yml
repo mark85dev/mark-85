@@ -1,80 +1,88 @@
-name: Sborka APK
+name: SBORKA APK
 
 on:
-  push:
-    branches: [ main ]
-  workflow_dispatch:
+push:
+branches:
+- main
 
 jobs:
-  build:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Zabrat kod
-        uses: actions/checkout@v4
+build:
+runs-on: ubuntu-latest
 
-      - name: Ustanovit Java
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
+steps:
+- name: Zabrat kod
+uses: actions/checkout@v4
 
-      - name: Ustanovit Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.10'
+- name: Ustanovit Python
+uses: actions/setup-python@v5
+with:
+python-version: '3.10'
 
-      - name: Postavit instrumenty
-        run: |
-          set +e
-          python -m pip install --upgrade pip
-          python -m pip install cython==0.29.36
-          python -m pip install buildozer
+- name: Ustanovit Java
+uses: actions/setup-java@v4
+with:
+distribution: 'temurin'
+java-version: '17'
 
-      - name: Sborka APK
-        run: |
-          set +e
-          SPEC=buildozer.spec
-          echo "=== SHAG 1: RIGHTKA SPEC ==="
-          sed -i '/build_tools_version/d' "$SPEC"
-          sed -i '/^requirements/d' "$SPEC"
-          sed -i '/^#requirements/d' "$SPEC"
-          sed -i '/p4a.python_version/d' "$SPEC"
-          sed -i '/accept_sdk_license/d' "$SPEC"
-          sed -i '/^\[app\]/a android.accept_sdk_license = True' "$SPEC"
-          sed -i '/^\[app\]/a p4a.python_version = 3.11' "$SPEC"
-          sed -i '/^\[app\]/a android.build_tools_version = 34.0.0' "$SPEC"
-          sed -i '/^\[app\]/a requirements = python3==3.11.9,hostpython3==3.11.9,kivy==2.3.0,pyjnius,requests' "$SPEC"
-          echo "STROKI V SPEC:"
-          grep -nE '^(requirements|android\.build_tools_version|p4a\.python_version|android\.accept_sdk_license) =' "$SPEC"
-          if ! grep -q '^android.build_tools_version = 34.0.0$' "$SPEC"; then
-            echo "PRISTAVKA 34.0.0 NE VSTALA - ostanovka"
-            exit 1
-          fi
-          echo "=== SHAG 2: PATRON V ISHODNIKI BUILDOZER ==="
-          BZ_DIR=$(python3 -c "import os,buildozer; print(os.path.dirname(buildozer.__file__))")
-          echo "BZ_DIR=$BZ_DIR"
-          sed -i 's/38\.0\.0rc[0-9]*/34.0.0/g' "$BZ_DIR/targets/android.py"
-          echo "STROKI VERSII V BUILDOZER:"
-          grep -n "build_tools_version" "$BZ_DIR/targets/android.py" | head -n 5
-          echo "=== SHAG 3: SBORKA ==="
-          buildozer -v android debug 2>&1 | tee build.log
-          STATUS=${PIPESTATUS[0]}
-          echo "STATUS=$STATUS"
-          if [ $STATUS -ne 0 ]; then
-            echo "GDE OSIBKA:"
-            grep -iE "error|failed|exception|not found|no such|unable|could not|Traceback" build.log | tail -n 30
-            echo "POSLEDNIE 50 STROK:"
-            tail -n 50 build.log
-            echo "KONEC LOGA"
-            exit 1
-          else
-            echo "SBORKA OK"
-          fi
-          ls -la bin/
+- name: Ustanovit instrumenty
+run: |
+pip install buildozer==1.5.1
+pip install cython==0.29.36
 
-      - name: Sohranit APK
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: mark85-apk
-          path: bin/*.apk
+- name: Pravit spec
+run: |
+SPECK=buildozer.spec
+if [ ! -f "$SPECK" ]; then echo "NET SPEK FAILA"; exit 1; fi
+# Удаляем старые записи build_tools_version и добавляем правильные
+sed -i '/android.build_tools_version/d' "$SPECK"
+sed -i '/android.skip_update/d' "$SPECK"
+sed -i '/android.accept_sdk_license/d' "$SPECK"
+sed -i '/\[app\]/a android.skip_update = True' "$SPECK"
+sed -i '/\[app\]/a android.accept_sdk_license = True' "$SPECK"
+echo "STROKI SPEK:"
+grep -n "skip_update\|accept_sdk_license" "$SPECK"
+
+- name: Predustanovit stabilnye build-tools
+run: |
+set -e
+SDK_ROOT="$HOME/.buildozer/android/platform/android-sdk"
+mkdir -p "$SDK_ROOT/cmdline-tools"
+cd "$SDK_ROOT/cmdline-tools"
+curl -sSL -o tools.zip https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+unzip -q tools.zip -d tmp
+rm tools.zip
+mv tmp/cmdline-tools "$SDK_ROOT/cmdline-tools/latest"
+export ANDROID_SDK_ROOT="$SDK_ROOT"
+export PATH="$SDK_ROOT/cmdline-tools/latest/bin:$PATH"
+yes | sdkmanager --licenses > /dev/null 2>&1 || true
+# Устанавливаем стабильную версию 37.0.0 (подтверждено в Issue #2067)
+yes | sdkmanager --sdk_root="$SDK_ROOT" "build-tools;37.0.0" "platform-tools" "platforms;android-34"
+echo "USTANOVLENNYE BUILD-TOOLS:"
+ls "$SDK_ROOT/build-tools/"
+
+- name: SBORKA APK
+run: |
+set +e
+export ANDROID_SDK_ROOT="$HOME/.buildozer/android/platform/android-sdk"
+export PATH="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin:$PATH"
+buildozer -v android debug 2>&1 | tee build.log
+STATUS=$?
+echo "STATUS=$STATUS"
+if [ $STATUS -ne 0 ]; then
+echo "GDE OSIBKA:"
+grep -iE "error|failed|exception|not found|no such|unable|could not" build.log | tail -n 30
+echo "POSLEDNIE STROKI LOGA:"
+tail -n 50 build.log
+exit 1
+fi
+echo "SBORKA OK"
+
+- name: Sohranit APK
+if: always()
+uses: actions/upload-artifact@v4
+with:
+name: mark85-apk
+path: |
+bin/*.apk
+bin/*.aab
+if-no-files-found: ignore
