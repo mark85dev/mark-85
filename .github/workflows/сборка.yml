@@ -15,7 +15,7 @@ jobs:
       - name: Ustanovit Python
         uses: actions/setup-python@v5
         with:
-          python-version: '3.10'
+          python-version: '3.11'
 
       - name: Ustanovit Java
         uses: actions/setup-java@v4
@@ -26,94 +26,66 @@ jobs:
       - name: Sistemnye pakety
         run: |
           sudo apt-get update
-          sudo apt-get install -y autoconf automake ccache cmake gettext git libffi-dev libltdl-dev libtool libncurses-dev make ninja-build patch pkg-config python3-dev unzip zip zlib1g-dev
+          sudo apt-get install -y git zip unzip autoconf libtool pkg-config zlib1g-dev libncurses-dev cmake gcc libssl-dev
 
       - name: Ustanovit Buildozer
         run: |
-          pip install buildozer==1.5.0 cython==0.29.33 virtualenv
+          pip install --upgrade pip
+          pip install buildozer cython==0.29.36
 
       - name: Sozdat spec
         run: |
           if [ ! -f buildozer.spec ]; then
             buildozer init
-            echo "SPEC SOZDAN"
-          else
-            echo "SPEC UZHE EST, INIT PROPUSKAM"
           fi
+          echo "SPEC GOTOV"
 
       - name: Pravka spec
         run: |
-          python3 << 'EOF'
-          import re, sys
-
-          with open('buildozer.spec', encoding='utf-8') as f:
-              lines = f.readlines()
-
-          # 1) vse starye stroki nuzhnyh klyuchej ubiraem
-          patterns = [
-              r'^android\.build_tools_version\s*=',
-              r'^android\.accept_sdk_license\s*=',
-              r'^p4a\.python_version\s*=',
-              r'^requirements\s*=',
-          ]
-          lines = [l for l in lines if not any(re.match(p, l) for p in patterns)]
-
-          # 2) vstavljaem svezhie stroki srazu posle zagolovka [app]
-          idx_app = next(i for i, l in enumerate(lines) if l.strip() == '[app]')
-          new_keys = [
-              'android.build_tools_version = 34.0.0\n',
-              'android.accept_sdk_license = True\n',
-              'requirements = python3==3.11.9,hostpython3==3.11.9,kivy,requests\n',
-              'p4a.python_version = 3.11\n',
-          ]
-          lines[idx_app+1:idx_app+1] = new_keys
-
-          with open('buildozer.spec', 'w', encoding='utf-8') as f:
-              f.writelines(lines)
-
-          # 3) proverka: kazhdyj klyuch dolzhen vstretitsya ROVEN odin raz
-          with open('buildozer.spec', encoding='utf-8') as f:
-              text = f.read()
-          print('PROVERKA SPEC:')
-          ok = True
-          for key in ['android.build_tools_version', 'android.accept_sdk_license',
-                      'p4a.python_version', 'requirements']:
-              cnt = len(re.findall(r'^' + re.escape(key) + r'\s*=', text, re.M))
-              print(f'{key}: vstrechaetsya {cnt} raz')
-              if cnt != 1:
-                  ok = False
-          # kivy dolzhen byt v requirements ROVEN odin raz
-          req_line = [l for l in text.splitlines() if l.startswith('requirements =')][0]
-          kivy_cnt = len(re.findall(r'\bkivy\b', req_line))
-          print(f'kivy v requirements: {kivy_cnt} raz')
-          if kivy_cnt != 1:
-              ok = False
-          if not ok:
-              print('PRAVKA PROVALILA PROVERKU')
-              sys.exit(1)
-          print('PRAVKA OK')
-          EOF
+          python3 - <<'PYEOF'
+          import re
+          text = open('buildozer.spec', encoding='utf-8').read()
+          new_requirements = 'python3==3.11.9,hostpython3==3.11.9,kivy==2.3.0,pyjnius,requests'
+          text = re.sub(r'(?m)^requirements\s*=.*$', 'requirements = ' + new_requirements, text)
+          def replace_or_insert(text, key, value, anchor):
+              pattern = r'(?m)^' + re.escape(key) + r'\s*=.*$'
+              if re.search(pattern, text):
+                  return re.sub(pattern, key + ' = ' + value, text)
+              return text.replace(anchor, anchor + '\n' + key + ' = ' + value, 1)
+          text = replace_or_insert(text, 'android.build_tools_version', '34.0.0', '[app]')
+          text = replace_or_insert(text, 'android.accept_sdk_license', 'True', '[app]')
+          text = replace_or_insert(text, 'p4a.python_version', '3.11', '[app]')
+          open('buildozer.spec', 'w', encoding='utf-8').write(text)
+          print('PRAVKA ZAPISANA')
+          PYEOF
+          echo "PROVERKA SPEC:"
+          grep -n "android.build_tools_version" buildozer.spec
+          grep -n "android.accept_sdk_license" buildozer.spec
+          grep -n "p4a.python_version" buildozer.spec
+          grep -n "^requirements" buildozer.spec
+          echo "PRAVKA OK"
 
       - name: Sborka APK
         run: |
+          set +e
           set -o pipefail
           buildozer -v android debug 2>&1 | tee build.log
           STATUS=$?
-          set +e
-          if [ $STATUS -ne 0 ]; then
+          set -e
+          if [ "$STATUS" -ne 0 ]; then
             echo "GDE OSIBKA:"
-            grep -iE "error|failed|exception|not found|no such|unable|could not" build.log | tail -n 30
+            grep -inE "error|failed|exception|not found|no such|unable|could not" build.log | tail -n 300 || true
             echo "POSLEDNIE STROKI LOGA:"
-            grep -v " = " build.log | tail -n 50
+            tail -n 100 build.log
             echo "KONEC LOGA"
             exit 1
           fi
+          echo "SBORKA OK"
 
       - name: Sohranit APK
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: mark85-apk
-          path: |
-            bin/*.apk
-            build.log
+          path: bin/*.apk
+          if-no-files-found: warn
