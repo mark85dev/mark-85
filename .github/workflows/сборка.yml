@@ -24,56 +24,81 @@ jobs:
           java-version: '17'
 
       - name: Sistemnye pakety
-        run: sudo apt-get update && sudo apt-get install -y git zip unzip autoconf libtool pkg-config zlib1g-dev libncurses5-dev libncursesw5-dev libtinfo5 cmake libffi-dev libssl-dev
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y autoconf automake libtool pkg-config zlib1g-dev libncurses-dev libffi-dev libssl-dev cmake build-essential git zip unzip
 
       - name: Ustanovit Buildozer
-        run: pip install buildozer==1.5.0 cython==0.29.33 virtualenv
+        run: |
+          pip install buildozer==1.5.0 cython==0.29.33 virtualenv
 
       - name: Sozdat spec
         run: |
-          if [ -f buildozer.spec ]; then
-            echo "SPEC UZHE EST, ISPOLZUYEM EGO"
-          else
+          if [ ! -f buildozer.spec ]; then
             buildozer init
             echo "SPEC SOZDAN"
+          else
+            echo "SPEC UZE EST"
           fi
 
       - name: Pravka spec
         run: |
           python3 - <<'PYEOF'
-          import re
-          text = open('buildozer.spec', encoding='utf-8').read()
-          text = re.sub(r'(?m)^\s*#*\s*android\.build_tools_version\s*=.*\n', '', text)
-          text = re.sub(r'(?m)^\s*#*\s*android\.accept_sdk_license\s*=.*\n', '', text)
-          text = re.sub(r'(?m)^\s*#*\s*requirements\s*=.*\n',
-                        'requirements = python3==3.11.9,hostpython3==3.11.9,kivy\n', text)
-          if 'requirements =' not in text:
-              if not text.endswith('\n'):
-                  text += '\n'
-              text += 'requirements = python3==3.11.9,hostpython3==3.11.9,kivy\n'
-          if not text.endswith('\n'):
-              text += '\n'
-          text += 'android.build_tools_version = 34.0.0\n'
-          text += 'android.accept_sdk_license = True\n'
-          open('buildozer.spec', 'w', encoding='utf-8').write(text)
-          print('PRAVKA VIPOLNENA')
+          import sys
+          p = 'buildozer.spec'
+          text = open(p, encoding='utf-8').read()
+          lines = [l for l in text.split('\n') if 'build_tools_version' not in l]
+          lines = [l for l in lines if not l.strip().startswith('android.accept_sdk_license')]
+          out = []
+          in_app = False
+          req_done = False
+          for ln in lines:
+              st = ln.strip()
+              if st.startswith('['):
+                  in_app = (st == '[app]')
+              if in_app and not req_done and (st.startswith('requirements =') or st.startswith('requirements=')):
+                  val = st.split('=', 1)[1].strip().lstrip('#').strip()
+                  items = [x.strip() for x in val.split(',') if x.strip()]
+                  items = [x for x in items if x not in ('python3', 'hostpython3') and not x.startswith('python3==') and not x.startswith('hostpython3==')]
+                  if 'kivy' not in items:
+                      items.append('kivy')
+                  items = ['python3==3.11.9', 'hostpython3==3.11.9'] + items
+                  out.append('requirements = ' + ','.join(items))
+                  req_done = True
+                  continue
+              out.append(ln)
+          if not req_done:
+              for i, ln in enumerate(out):
+                  if ln.strip() == '[app]':
+                      out[i+1:i+1] = ['requirements = python3==3.11.9,hostpython3==3.11.9,kivy']
+                      req_done = True
+                      break
+          new_out = []
+          for ln in out:
+              new_out.append(ln)
+              if ln.strip() == '[app]':
+                  new_out.append('android.build_tools_version = 34.0.0')
+                  new_out.append('android.accept_sdk_license = True')
+          open(p, 'w', encoding='utf-8').write('\n'.join(new_out))
+          check = open(p, encoding='utf-8').read()
+          print('PROVERKA SPEC:')
+          ok = True
+          for key in ('android.build_tools_version = 34.0.0', 'android.accept_sdk_license = True', 'python3==3.11.9'):
+              if key not in check:
+                  print('NET: ' + key)
+                  ok = False
+          print('PRAVKA OK' if ok else 'PRAVKA FAIL')
+          sys.exit(0 if ok else 1)
           PYEOF
-          echo "PROVERKA SPEC:"
-          grep -n "build_tools_version\|accept_sdk_license\|^requirements" buildozer.spec || true
-          grep -q "^android.build_tools_version = 34.0.0$" buildozer.spec && \
-          grep -q "^android.accept_sdk_license = True$" buildozer.spec && \
-          grep -q "^requirements = python3==3.11.9,hostpython3==3.11.9,kivy$" buildozer.spec || { echo "PRAVKA NE PRIMENILAS"; exit 1; }
-          echo "PRAVKA OK"
 
       - name: Sborka APK
         run: |
-          echo "PROVERKA PERED SBORKOY:"
-          grep -n "build_tools_version\|accept_sdk_license\|^requirements" buildozer.spec || true
+          set -o pipefail
           buildozer -v android debug 2>&1 | tee build.log
-          STATUS=${PIPESTATUS[0]}
+          STATUS=$?
           if [ "$STATUS" -ne 0 ]; then
             echo "GDE OSIBKA"
-            grep -E "error|failed|exception|not found|no such|unable|could not" build.log | grep -vE "^\[|=[[:space:]]*'" | tail -n 40
+            grep -nEi "error|failed|exception|not found|no such|unable|could not" build.log | tail -60
             echo "KONEC LOGA"
             exit 1
           fi
