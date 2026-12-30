@@ -35,69 +35,18 @@ jobs:
         run: |
           SPECK=buildozer.spec
           if [ ! -f "$SPECK" ]; then echo "NET SPEK FAILA"; exit 1; fi
-          sed -i '/android.build_tools_version/d' "$SPECK"
+          # Ubiraem zapret na ustanovku SDK: on meshal buildozer dostavat' komponenty
           sed -i '/android.skip_update/d' "$SPECK"
+          # Litsenzii prinimaem avtomatom, chtoby sdkmanager ne sprashival voprosy
           sed -i '/android.accept_sdk_license/d' "$SPECK"
-          sed -i '/p4a.python_version/d' "$SPECK"
-          sed -i '/\[app\]/a android.skip_update = True' "$SPECK"
           sed -i '/\[app\]/a android.accept_sdk_license = True' "$SPECK"
-          sed -i '/\[app\]/a android.build_tools_version = 37.0.0' "$SPECK"
-          sed -i '/\[app\]/a p4a.python_version = 3.11' "$SPECK"
-          python3 - <<'EOF'
-          import re
-          p = "buildozer.spec"
-          out = []
-          for line in open(p).read().splitlines():
-              if line.strip().startswith("requirements"):
-                  tokens = [t.strip() for t in line.split("=", 1)[1].split(",")]
-                  tokens = [t for t in tokens if not re.match(r"^(python3|hostpython3)(==|$)", t)]
-                  tokens = ["python3==3.11.9", "hostpython3==3.11.9"] + tokens
-                  line = "requirements = " + ",".join(tokens)
-              out.append(line)
-          open(p, "w").write("\n".join(out) + "\n")
-          EOF
           echo "STROKI SPEK:"
-          grep -n "build_tools_version\|skip_update\|accept_sdk_license\|p4a.python_version\|^requirements" "$SPECK"
-          if ! grep -q "^android.build_tools_version = 37.0.0" "$SPECK"; then echo "PRISTAVKA 37.0.0 NE VSTALA"; exit 1; fi
-          echo "SPEC OK"
-
-      - name: Paton buildozer
-        run: |
-          BZ_DIR=$(pip show buildozer | grep "^Location:" | cut -d' ' -f2)/buildozer
-          echo "STROKI VERSII DO PATONA:"
-          grep -rn "38\.0\.0rc2" "$BZ_DIR" || echo "RC2 V KODE NE NAYDEN"
-          find "$BZ_DIR" -name "*.py" -exec sed -i -E "s/38\.0\.0rc2/37.0.0/g" {} +
-          echo "STROKI VERSII POSLE PATONA:"
-          grep -rn "38\.0\.0rc2" "$BZ_DIR" || echo "RC2 UBITY"
-
-      - name: Predustanovit stabilnye build-tools
-        run: |
-          set -e
-          SDK_ROOT="$HOME/.buildozer/android/platform/android-sdk"
-          mkdir -p "$SDK_ROOT/cmdline-tools"
-          cd "$SDK_ROOT/cmdline-tools"
-          curl -sSL -o tools.zip https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
-          unzip -q tools.zip -d tmp
-          rm tools.zip
-          mv tmp/cmdline-tools "$SDK_ROOT/cmdline-tools/latest"
-          export ANDROID_SDK_ROOT="$SDK_ROOT"
-          export PATH="$SDK_ROOT/cmdline-tools/latest/bin:$PATH"
-          yes | sdkmanager --licenses > /dev/null 2>&1 || true
-          yes | sdkmanager --sdk_root="$SDK_ROOT" "build-tools;37.0.0" "platform-tools" "platforms;android-34" | tail -n 3
-          echo "USTANOVLENNYE BUILD-TOOLS:"
-          ls "$SDK_ROOT/build-tools/"
-          echo "USTANOVLENNYE PLATFORMY:"
-          ls "$SDK_ROOT/platforms/"
-          # android.jar zhivet v platforms, a ne v build-tools
-          if [ ! -f "$SDK_ROOT/platforms/android-34/android.jar" ]; then echo "NET ANDROID.JAR"; exit 1; fi
-          echo "ANDROID.JAR NA MESTE"
+          grep -n "skip_update\|accept_sdk_license" "$SPECK" || echo "SKIP_UPDATE UBIRAYETSYA CHISTO"
 
       - name: SBORKA APK
         run: |
           set +e
           set -o pipefail
-          export ANDROID_SDK_ROOT="$HOME/.buildozer/android/platform/android-sdk"
-          export PATH="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin:$PATH"
           buildozer -v android debug 2>&1 | tee build.log
           STATUS=$?
           echo "STATUS=$STATUS"
