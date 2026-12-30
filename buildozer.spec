@@ -6,6 +6,8 @@ source.dir = .
 source.include_exts = py,json,txt,png
 version = 1.0.0
 requirements = python3,kivy==2.3.1,pyjnius,requests
+p4a.branch = develop
+p4a.commit = d2ee8c5
 orientation = portrait
 fullscreen = Auto
 android.permissions = RECORD_AUDIO,INTERNET
