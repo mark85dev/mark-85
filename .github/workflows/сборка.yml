@@ -2,14 +2,12 @@ name: Sborka APK
 
 on:
   push:
-    branches:
-      - main
+    branches: [ main ]
   workflow_dispatch:
 
 jobs:
   build:
-    runs-on: ubuntu-22.04
-
+    runs-on: ubuntu-latest
     steps:
       - name: Zabrat kod
         uses: actions/checkout@v4
@@ -26,79 +24,56 @@ jobs:
           java-version: '17'
 
       - name: Sistemnye pakety
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y git zip unzip autoconf libtool pkg-config zlib1g-dev libncurses5-dev libncursesw5-dev cmake libffi-dev libssl-dev build-essential ccache
+        run: sudo apt-get update && sudo apt-get install -y git zip unzip autoconf libtool pkg-config zlib1g-dev libncurses5-dev libncursesw5-dev libtinfo5 cmake libffi-dev libssl-dev
 
       - name: Ustanovit Buildozer
-        run: |
-          pip install --upgrade pip
-          pip install buildozer==1.5.0 cython==0.29.33 virtualenv
-          buildozer --version
-
-      - name: Litsenzii Android SDK
-        run: |
-          yes | sdkmanager --licenses > /dev/null 2>&1 || true
-          echo "Litsenzii sistema SDK: OK"
+        run: pip install buildozer==1.5.0 cython==0.29.33 virtualenv
 
       - name: Sozdat spec
         run: |
           if [ -f buildozer.spec ]; then
-            echo "SPEC UZHE EST - ISPOLZUEM EGO"
+            echo "SPEC UZHE EST, ISPOLZUYEM EGO"
           else
             buildozer init
+            echo "SPEC SOZDAN"
           fi
 
       - name: Pravka spec
         run: |
-          python3 << 'EOF'
-          p = 'buildozer.spec'
-          s = open(p, encoding='utf-8').read()
-          lines = s.splitlines()
-          chist = []
-          for ln in lines:
-              if 'build_tools_version' in ln:
-                  continue
-              if 'accept_sdk_license' in ln:
-                  continue
-              chist.append(ln)
-          novo = []
-          vstavili = False
-          for ln in chist:
-              novo.append(ln)
-              if ln.strip() == '[app]':
-                  novo.append('android.build_tools_version = 34.0.0')
-                  novo.append('android.accept_sdk_license = True')
-                  vstavili = True
-          if not vstavili:
-              novo.append('[app]')
-              novo.append('android.build_tools_version = 34.0.0')
-              novo.append('android.accept_sdk_license = True')
-          open(p, 'w', encoding='utf-8').write('\n'.join(novo) + '\n')
-          print('PRAVKA ZAPISANA')
-          EOF
+          python3 - <<'PYEOF'
+          import re
+          text = open('buildozer.spec', encoding='utf-8').read()
+          text = re.sub(r'(?m)^\s*#*\s*android\.build_tools_version\s*=.*\n', '', text)
+          text = re.sub(r'(?m)^\s*#*\s*android\.accept_sdk_license\s*=.*\n', '', text)
+          text = re.sub(r'(?m)^\s*#*\s*requirements\s*=.*\n',
+                        'requirements = python3==3.11.9,hostpython3==3.11.9,kivy\n', text)
+          if 'requirements =' not in text:
+              if not text.endswith('\n'):
+                  text += '\n'
+              text += 'requirements = python3==3.11.9,hostpython3==3.11.9,kivy\n'
+          if not text.endswith('\n'):
+              text += '\n'
+          text += 'android.build_tools_version = 34.0.0\n'
+          text += 'android.accept_sdk_license = True\n'
+          open('buildozer.spec', 'w', encoding='utf-8').write(text)
+          print('PRAVKA VIPOLNENA')
+          PYEOF
           echo "PROVERKA SPEC:"
-          grep -n "build_tools_version\|accept_sdk_license" buildozer.spec || true
-          if ! grep -q "android.build_tools_version = 34.0.0" buildozer.spec; then
-            echo "OSHIBKA: PRAVKA NE PRIMENILAS"
-            exit 1
-          fi
-          if ! grep -q "android.accept_sdk_license = True" buildozer.spec; then
-            echo "OSHIBKA: LITSENZII NE VKLYUCHENY"
-            exit 1
-          fi
+          grep -n "build_tools_version\|accept_sdk_license\|^requirements" buildozer.spec || true
+          grep -q "^android.build_tools_version = 34.0.0$" buildozer.spec && \
+          grep -q "^android.accept_sdk_license = True$" buildozer.spec && \
+          grep -q "^requirements = python3==3.11.9,hostpython3==3.11.9,kivy$" buildozer.spec || { echo "PRAVKA NE PRIMENILAS"; exit 1; }
           echo "PRAVKA OK"
 
       - name: Sborka APK
         run: |
           echo "PROVERKA PERED SBORKOY:"
-          grep -n "build_tools_version\|accept_sdk_license" buildozer.spec || true
-          set +e
+          grep -n "build_tools_version\|accept_sdk_license\|^requirements" buildozer.spec || true
           buildozer -v android debug 2>&1 | tee build.log
           STATUS=${PIPESTATUS[0]}
-          if [ $STATUS -ne 0 ]; then
+          if [ "$STATUS" -ne 0 ]; then
             echo "GDE OSIBKA"
-            grep -viE "^[[:space:]]*#[[:space:]]*[A-Z0-9_]+[[:space:]]*=" build.log | grep -iE "error|failed|exception|not found|no such|unable|could not" | tail -n 50
+            grep -E "error|failed|exception|not found|no such|unable|could not" build.log | grep -vE "^\[|=[[:space:]]*'" | tail -n 40
             echo "KONEC LOGA"
             exit 1
           fi
