@@ -70,6 +70,21 @@ jobs:
           grep -q "android.accept_sdk_license = True" "$SPECK" || { echo "PRISTAVKA NE VSTALA"; exit 1; }
           echo "STROKI SPEK:"
           grep -n "accept_sdk_license" "$SPECK"
+          # Zakrepljaem Python 3.11 (ispravlenie: 3 errors _PyLong_AsByteArray)
+          sed -i 's/^# *requirements *=/requirements =/' "$SPECK"
+          if grep -qE "^requirements *=" "$SPECK"; then
+            sed -i '0,/^requirements *=/{s/python3\([, ]\)/python3==3.11.15,hostpython3==3.11.15\1/}' "$SPECK"
+          else
+            sed -i '/\[app\]/a requirements = python3==3.11.15,hostpython3==3.11.15,kivy' "$SPECK"
+          fi
+          if grep -q "python3==3.11.15" "$SPECK"; then
+            echo "PYTHON ZAKREPLEN: 3.11.15"
+            grep -n "^requirements" "$SPECK"
+          else
+            echo "NE UDALOS ZAKREPIT PYTHON. STROKI requirements:"
+            grep -n "requirements" "$SPECK" | head -n 10
+            exit 1
+          fi
 
       - name: SBORKA APK
         run: |
@@ -81,7 +96,7 @@ jobs:
             echo "GDE OSIBKA:"
             grep -iE "error|failed|exception|not found|no such|unable|could not" build.log | tail -n 30
             echo "FRAGMENT NAD OSIBKOY:"
-            N=$(grep -n "autoreconf: error" build.log | head -n 1 | cut -d: -f1)
+            N=$(grep -nE "autoreconf: error|too few arguments" build.log | head -n 1 | cut -d: -f1)
             if [ -n "$N" ]; then
               S=$((N-80)); if [ $S -lt 1 ]; then S=1; fi
               sed -n "${S},${N}p" build.log
