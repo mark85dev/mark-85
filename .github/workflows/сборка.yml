@@ -28,31 +28,51 @@ jobs:
         run: |
           pip install buildozer==1.5.0
           pip install cython==0.29.36
+          echo "VERSIYA BUILDOZER:"
           buildozer --version
 
       - name: Ustanovit avtomatiki sborki
         run: |
+          set -e
           sudo apt-get update -y
-          sudo apt-get install -y autoconf automake libtool pkg-config m4
-          echo "VERSIYA INSTRUMENTOV:"
+          sudo apt-get install -y autoconf automake libtool pkg-config m4 libltdl-dev libffi-dev libssl-dev autogen
+          echo "VERSI:"
           autoconf --version | head -n 1
-          automake --version | head -n 1
-          libtoolize --version | head -n 1
+          libtool --version | head -n 1
+          echo "PROVERKA MAKROSA:"
+          grep -q "LT_SYS_SYMBOL_USCORE" /usr/share/aclocal/ltdl.m4 && echo "MAKROS NA MESTE" || echo "MAKROSA NET"
+
+      - name: PATON BUILDOZER
+        run: |
+          set -e
+          BD=$(python -c "import buildozer, os; print(os.path.dirname(buildozer.__file__))")
+          echo "STROKI VERSII DO PATONA:"
+          if grep -rln "38.0.0rc" "$BD" >/dev/null 2>&1; then
+            grep -rn "38.0.0rc" "$BD" | head -n 5
+            sed -i 's/38\.0\.0rc[0-9]*/37.0.0/g' $(grep -rln "38.0.0rc" "$BD")
+          else
+            echo "RC2 V KODE NET (normalno dlya 1.5.0)"
+          fi
+          echo "STROKI VERSII POSLE PATONA:"
+          if grep -rn "38.0.0rc" "$BD" >/dev/null 2>&1; then
+            grep -rn "38.0.0rc" "$BD" | head -n 5
+          else
+            echo "RC UBITY"
+          fi
 
       - name: Pravit spec
         run: |
+          set -e
           SPECK=buildozer.spec
           if [ ! -f "$SPECK" ]; then echo "NET SPEK FAILA"; exit 1; fi
-          sed -i '/android.skip_update/d' "$SPECK"
           sed -i '/android.accept_sdk_license/d' "$SPECK"
           sed -i '/\[app\]/a android.accept_sdk_license = True' "$SPECK"
+          grep -q "android.accept_sdk_license = True" "$SPECK" || { echo "PRISTAVKA NE VSTALA"; exit 1; }
           echo "STROKI SPEK:"
           grep -n "accept_sdk_license" "$SPECK"
-          if ! grep -q "^android.accept_sdk_license = True" "$SPECK"; then echo "PRISTAVKA NE VSTALA"; exit 1; fi
 
       - name: SBORKA APK
         run: |
-          set +e
           set -o pipefail
           buildozer -v android debug 2>&1 | tee build.log
           STATUS=$?
@@ -60,6 +80,12 @@ jobs:
           if [ $STATUS -ne 0 ]; then
             echo "GDE OSIBKA:"
             grep -iE "error|failed|exception|not found|no such|unable|could not" build.log | tail -n 30
+            echo "FRAGMENT NAD OSIBKOY:"
+            N=$(grep -n "autoreconf: error" build.log | head -n 1 | cut -d: -f1)
+            if [ -n "$N" ]; then
+              S=$((N-80)); if [ $S -lt 1 ]; then S=1; fi
+              sed -n "${S},${N}p" build.log
+            fi
             echo "POSLEDNIE STROKI LOGA:"
             tail -n 50 build.log
             exit 1
@@ -76,10 +102,10 @@ jobs:
             bin/*.aab
           if-no-files-found: ignore
 
-      - name: Sohranit polny log
+      - name: Sohranit polnyi log
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: mark85-log
           path: build.log
-          if-no-files-found: ignore
+          if-no-files-found: warn
