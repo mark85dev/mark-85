@@ -7,95 +7,74 @@ on:
 
 jobs:
   build:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-latest
     steps:
       - name: Zabrat kod
         uses: actions/checkout@v4
 
-      - name: Ustanovit Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-
       - name: Ustanovit Java
         uses: actions/setup-java@v4
         with:
-          distribution: 'temurin'
+          distribution: temurin
           java-version: '17'
 
-      - name: Sistemnye pakety
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y git zip unzip autoconf libtool pkg-config zlib1g-dev libncurses-dev cmake libffi-dev libssl-dev
+      - name: Ustanovit Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
 
-      - name: Buildozer
-        run: |
-          pip install --upgrade pip
-          pip install buildozer cython
-
-      - name: Sozdat spec
-        run: |
-          if [ ! -f buildozer.spec ]; then buildozer init; fi
-
-      - name: Pravka spec
-        run: |
-          python3 - <<'PYEOF'
-          import io
-          path = 'buildozer.spec'
-          with io.open(path, encoding='utf-8', errors='ignore') as f:
-              lines = f.read().splitlines()
-          # 1) udalyaem VSE stroki pro build_tools_version: i aktivnye, i zakommentirovannye
-          lines = [l for l in lines if 'build_tools_version' not in l]
-          # 2) udalyaem starye aktivnye stroki accept_sdk_license i p4a.python_version (chtoby ne dublirovat)
-          def staraya(l):
-              s = l.strip()
-              return s.startswith('android.accept_sdk_license') or s.startswith('p4a.python_version')
-          lines = [l for l in lines if not staraya(l)]
-          # 3) requirements zamenyaem celyk
-          nov_req = 'python3==3.11.9,hostpython3==3.11.9,openssl,requests,kivy'
-          lines = [('requirements = ' + nov_req) if l.strip().startswith('requirements') else l for l in lines]
-          # 4) vstavlyaem nuzhnye klyuchi srazu posle [app]
-          out = []
-          done = 0
-          for l in lines:
-              out.append(l)
-              if l.strip() == '[app]' and not done:
-                  out.append('android.build_tools_version = 34.0.0')
-                  out.append('android.accept_sdk_license = True')
-                  out.append('p4a.python_version = 3.11')
-                  done = 1
-          with io.open(path, 'w', encoding='utf-8') as f:
-              f.write('\n'.join(out) + '\n')
-          print('SPEC PRAVKA:', 'OK' if done else 'PROBLEMA: ne nashol [app]')
-          PYEOF
-          echo '=== PROVERKA SPEC: realnye stroki ==='
-          grep -n "build_tools_version" buildozer.spec
-          grep -n "accept_sdk_license" buildozer.spec
-          grep -n "p4a.python_version" buildozer.spec
-          grep -n "^requirements" buildozer.spec
-
-      - name: Sborka APK
-        shell: bash
+      - name: Postavit instrumenty
         run: |
           set +e
+          python -m pip install --upgrade pip
+          python -m pip install cython==0.29.36
+          python -m pip install buildozer
+
+      - name: Sborka APK
+        run: |
+          set +e
+          SPEC=buildozer.spec
+          echo "=== SHAG 1: RIGHTKA SPEC ==="
+          sed -i '/build_tools_version/d' "$SPEC"
+          sed -i '/^requirements/d' "$SPEC"
+          sed -i '/^#requirements/d' "$SPEC"
+          sed -i '/p4a.python_version/d' "$SPEC"
+          sed -i '/accept_sdk_license/d' "$SPEC"
+          sed -i '/^\[app\]/a android.accept_sdk_license = True' "$SPEC"
+          sed -i '/^\[app\]/a p4a.python_version = 3.11' "$SPEC"
+          sed -i '/^\[app\]/a android.build_tools_version = 34.0.0' "$SPEC"
+          sed -i '/^\[app\]/a requirements = python3==3.11.9,hostpython3==3.11.9,kivy==2.3.0,pyjnius,requests' "$SPEC"
+          echo "STROKI V SPEC:"
+          grep -nE '^(requirements|android\.build_tools_version|p4a\.python_version|android\.accept_sdk_license) =' "$SPEC"
+          if ! grep -q '^android.build_tools_version = 34.0.0$' "$SPEC"; then
+            echo "PRISTAVKA 34.0.0 NE VSTALA - ostanovka"
+            exit 1
+          fi
+          echo "=== SHAG 2: PATRON V ISHODNIKI BUILDOZER ==="
+          BZ_DIR=$(python3 -c "import os,buildozer; print(os.path.dirname(buildozer.__file__))")
+          echo "BZ_DIR=$BZ_DIR"
+          sed -i 's/38\.0\.0rc[0-9]*/34.0.0/g' "$BZ_DIR/targets/android.py"
+          echo "STROKI VERSII V BUILDOZER:"
+          grep -n "build_tools_version" "$BZ_DIR/targets/android.py" | head -n 5
+          echo "=== SHAG 3: SBORKA ==="
           buildozer -v android debug 2>&1 | tee build.log
           STATUS=${PIPESTATUS[0]}
           echo "STATUS=$STATUS"
-          if [ "$STATUS" -ne 0 ]; then
+          if [ $STATUS -ne 0 ]; then
             echo "GDE OSIBKA:"
-            grep -Ei "error|failed|exception|not found|no such|unable|could not" build.log | tail -n 30
-            echo "POSLEDNIE STROKI LOGA:"
-            grep -v " = " build.log | tail -n 50
+            grep -iE "error|failed|exception|not found|no such|unable|could not|Traceback" build.log | tail -n 30
+            echo "POSLEDNIE 50 STROK:"
+            tail -n 50 build.log
             echo "KONEC LOGA"
             exit 1
           else
             echo "SBORKA OK"
           fi
+          ls -la bin/
 
       - name: Sohranit APK
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: mark85-apk
-          path: |
-            bin/*.apk
+          path: bin/*.apk
