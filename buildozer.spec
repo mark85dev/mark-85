@@ -5,7 +5,7 @@ package.domain = ru.mark85.assistant
 source.dir = .
 source.include_exts = py,json,txt,png
 version = 1.0.0
-requirements = python3,kivy==2.3.0,pyjnius,requests
+requirements = python3,kivy==2.3.1,pyjnius,requests
 orientation = portrait
 fullscreen = Auto
 android.permissions = RECORD_AUDIO,INTERNET
