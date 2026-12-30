@@ -9,7 +9,7 @@ requirements = python3,kivy==2.3.1,pyjnius,requests
 p4a.branch = develop
 p4a.commit = d2ee8c5
 orientation = portrait
-fullscreen = Auto
+fullscreen = True
 android.permissions = RECORD_AUDIO,INTERNET
 android.api = 34
 android.minapi = 24
