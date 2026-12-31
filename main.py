@@ -1,8 +1,9 @@
 # -*- coding: utf-8 -*-
 """
 МАРК-85 — Android-версия (APK, Kivy).
-Чат, голос (распознавание и синтез речи Android), память, математика,
-Википедия, запуск приложений. Все данные хранятся только на устройстве.
+Чат, голос, память, математика, Википедия, запуск приложений.
+Аккаунт по почте (Firebase) и облачная синхронизация: история и память
+переносятся между телефонами. Без ключа Firebase работает локально.
 """
 
 import json
@@ -10,10 +11,14 @@ import os
 import re
 import datetime
 import random
+import traceback
 import urllib.request
+import urllib.error
 import urllib.parse
 
 from kivy.app import App
+from kivy.clock import Clock
+from kivy.core.window import Window
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.gridlayout import GridLayout
 from kivy.uix.label import Label
@@ -23,6 +28,20 @@ from kivy.uix.scrollview import ScrollView
 from kivy.uix.popup import Popup
 from kivy.core.clipboard import Clipboard
 from kivy.utils import platform, get_color_from_hex
+
+# Клавиатура не накрывает поле ввода
+Window.softinput_mode = "below_target"
+
+# ---------------- ИИ-МОЗГ ----------------
+# Бесплатный ключ с openrouter.ai — и МАРК-85 начнёт настоящий диалог.
+КЛЮЧ_ИИ = ""
+ИИ_МОДЕЛЬ = "deepseek/deepseek-chat-v3-0324:free"
+OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
+
+# ---------------- ОБЛАКО (FIREBASE) ----------------
+# >>> ВСТАВЬ СЮДА СВОИ ДВА ЗНАЧЕНИЯ ИЗ КОНСОЛИ FIREBASE <<<
+FIREBASE_API_KEY = ""   # Ключ веб-API из настроек проекта
+FIREBASE_DB = ""        # адрес базы вида https://проект-default-rtdb.firebaseio.com
 
 IS_ANDROID = platform == "android"
 if IS_ANDROID:
@@ -46,6 +65,7 @@ DIM = "#7fb3d0"
 
 CONFIG_NAME = "config.json"
 MEMORY_NAME = "memory.json"
+ACCOUNT_NAME = "account.json"
 HISTORY_DIR = "история"
 REQUEST_MIC = 1510
 
@@ -59,7 +79,8 @@ REQUEST_MIC = 1510
     "• «найди котят» — поиск в интернете\n"
     "• «скопируй» — мой последний ответ в буфер обмена\n"
     "• «история» — прошлые переписки\n"
-    "• «очисти чат», «пока»"
+    "• «очисти чат», «пока»\n"
+    "• любые вопросы — просто напиши, если подключён ИИ"
 )
 
 FALLBACK = [
@@ -91,12 +112,12 @@ class TTSBridge:
             except Exception:
                 self.engine = None
 
-    def say(self, text):
+    def say(self, текст):
         if not (IS_ANDROID and self.engine):
             return
         try:
             self.engine.setLanguage(Locale("ru"))
-            self.engine.speak(text, TextToSpeech.QUEUE_FLUSH, None, None)
+            self.engine.speak(текст, TextToSpeech.QUEUE_FLUSH, None, None)
         except Exception:
             pass
 
@@ -135,11 +156,121 @@ class SpeechBridge:
             results = intent.getStringArrayListExtra(
                 RecognizerIntent.EXTRA_RESULTS)
             if results and results.size() > 0:
-                text = str(results.get(0))
-                if text:
-                    self.on_text(text)
+                текст = str(results.get(0))
+                if текст:
+                    self.on_text(текст)
         except Exception:
             pass
+
+
+class Firebase:
+    """Аккаунты по почте и облачное хранилище через REST API."""
+
+    def __init__(self):
+        self.token = None
+        self.refresh = None
+        self.uid = None
+        self.email = None
+
+    def настроен(self):
+        return bool(FIREBASE_API_KEY and FIREBASE_DB)
+
+    def запрос(self, url, тело=None, метод="GET"):
+        данные = (json.dumps(тело).encode("utf-8")
+                  if тело is not None else None)
+        req = urllib.request.Request(
+            url, data=данные, method=метод,
+            headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=20) as ответ:
+            return json.load(ответ)
+
+    def ошибка(self, exc):
+        try:
+            сообщение = json.loads(exc.read().decode("utf-8"))["error"]["message"]
+        except Exception:
+            return "Нет доступа к интернету, сэр."
+        if сообщение == "EMAIL_EXISTS":
+            return "Эта почта уже зарегистрирована, сэр."
+        if сообщение in ("EMAIL_NOT_FOUND", "INVALID_PASSWORD",
+                         "INVALID_LOGIN_CREDENTIALS"):
+            return "Неверная почта или пароль, сэр."
+        if сообщение == "WEAK_PASSWORD":
+            return "Пароль слишком короткий: минимум 6 символов, сэр."
+        return "Сервер ответил отказом: " + сообщение
+
+    def регистрация(self, почта, пароль):
+        if not self.настроен():
+            return "Облако не настроено, сэр."
+        try:
+            данные = self.запрос(
+                "https://identitytoolkit.googleapis.com/v1/accounts:signUp"
+                "?key=" + FIREBASE_API_KEY,
+                {"email": почта, "password": пароль,
+                 "returnSecureToken": True}, "POST")
+            self.token = данные["idToken"]
+            self.refresh = данные["refreshToken"]
+            self.uid = данные["localId"]
+            self.email = почта
+            return True
+        except urllib.error.HTTPError as e:
+            return self.ошибка(e)
+        except Exception:
+            return "Нет доступа к интернету, сэр."
+
+    def вход(self, почта, пароль):
+        if not self.настроен():
+            return "Облако не настроено, сэр."
+        try:
+            данные = self.запрос(
+                "https://identitytoolkit.googleapis.com/v1/accounts:"
+                "signInWithPassword?key=" + FIREBASE_API_KEY,
+                {"email": почта, "password": пароль,
+                 "returnSecureToken": True}, "POST")
+            self.token = данные["idToken"]
+            self.refresh = данные["refreshToken"]
+            self.uid = данные["localId"]
+            self.email = почта
+            return True
+        except urllib.error.HTTPError as e:
+            return self.ошибка(e)
+        except Exception:
+            return "Нет доступа к интернету, сэр."
+
+    def обновить_токен(self, refresh):
+        """Молча продлевает вход при запуске приложения."""
+        try:
+            данные = self.запрос(
+                "https://securetoken.googleapis.com/v1/token?key="
+                + FIREBASE_API_KEY,
+                {"grant_type": "refresh_token",
+                 "refresh_token": refresh}, "POST")
+            self.token = данные["id_token"]
+            self.refresh = данные["refresh_token"]
+            self.uid = данные["user_id"]
+            return True
+        except Exception:
+            return False
+
+    def скачать(self, путь):
+        if not (self.token and self.uid):
+            return None
+        try:
+            url = (FIREBASE_DB.rstrip("/") + "/users/" + self.uid + "/"
+                   + путь + ".json?auth=" + self.token)
+            return self.запрос(url)
+        except Exception:
+            return None
+
+    def залить(self, путь, данные):
+        if not (self.token and self.uid):
+            return False
+        try:
+            url = (FIREBASE_DB.rstrip("/") + "/users/" + self.uid + "/"
+                   + путь + ".json?auth=" + self.token)
+            self.запрос(url, данные, "PUT")
+            return True
+        except Exception:
+            return False
 
 
 СЛОВА_ЧИСЛА = {
@@ -228,11 +359,13 @@ def решить(текст):
 class Logic:
     """Командный мозг МАРК-85."""
 
-    def __init__(self, data_dir):
+    def __init__(self, data_dir, fb=None):
         self.dir = data_dir
+        self.fb = fb
         os.makedirs(os.path.join(self.dir, HISTORY_DIR), exist_ok=True)
         self.config_path = os.path.join(self.dir, CONFIG_NAME)
         self.memory_path = os.path.join(self.dir, MEMORY_NAME)
+        self.account_path = os.path.join(self.dir, ACCOUNT_NAME)
         self.config = self._читать(self.config_path) or {}
         self.memory = self._читать(self.memory_path) or {}
         if "факты" not in self.memory:
@@ -246,33 +379,81 @@ class Logic:
         except Exception:
             return None
 
-    def сохранить_конфиг(self, код):
-        self.config = {"кодовое_слово": код.lower().strip()}
+    def _записать(self, путь, данные):
         try:
-            with open(self.config_path, "w", encoding="utf-8") as файл:
-                json.dump(self.config, файл, ensure_ascii=False, indent=2)
+            with open(путь, "w", encoding="utf-8") as файл:
+                json.dump(данные, файл, ensure_ascii=False, indent=2)
             return True
         except Exception:
             return False
 
-    def сохранить_память(self):
+    # ---------------- аккаунт ----------------
+    def сохранить_аккаунт(self):
+        return self._записать(self.account_path, {
+            "email": self.fb.email, "uid": self.fb.uid,
+            "token": self.fb.token, "refresh": self.fb.refresh})
+
+    def загрузить_аккаунт(self):
+        данные = self._читать(self.account_path)
+        return данные if isinstance(данные, dict) else None
+
+    def выйти(self):
         try:
-            with open(self.memory_path, "w", encoding="utf-8") as файл:
-                json.dump(self.memory, файл, ensure_ascii=False, indent=2)
+            if os.path.exists(self.account_path):
+                os.remove(self.account_path)
         except Exception:
             pass
+        if self.fb:
+            self.fb.token = None
+            self.fb.refresh = None
+            self.fb.uid = None
+            self.fb.email = None
+
+    # ---------------- облако ----------------
+    def подтянуть_облако(self):
+        """При входе скачивает память и историю пользователя."""
+        if not (self.fb and self.fb.token):
+            return
+        память = self.fb.скачать("memory")
+        if isinstance(память, dict):
+            if "факты" not in память:
+                память["факты"] = []
+            self.memory = память
+            self._записать(self.memory_path, память)
+        сессии = self.fb.скачать("sessions")
+        if isinstance(сессии, dict):
+            папка = os.path.join(self.dir, HISTORY_DIR)
+            os.makedirs(папка, exist_ok=True)
+            for ключ, значение in сессии.items():
+                try:
+                    имя = значение.get("дата") or ключ
+                    путь = os.path.join(папка, имя)
+                    if not os.path.exists(путь):
+                        with open(путь, "w", encoding="utf-8") as файл:
+                            json.dump(значение.get("сообщения", []),
+                                      файл, ensure_ascii=False, indent=2)
+                except Exception:
+                    pass
+
+    def сохранить_конфиг(self, код):
+        self.config = {"кодовое_слово": код.lower().strip()}
+        return self._записать(self.config_path, self.config)
+
+    def сохранить_память(self):
+        self._записать(self.memory_path, self.memory)
+        if self.fb:
+            self.fb.залить("memory", self.memory)
 
     def сохранить_сессию(self, диалог):
-        try:
-            имя = datetime.datetime.now().strftime(
-                "сессия_%d.%m.%Y_%H-%M.json")
-            данные = [{"кто": кто, "текст": текст} for кто, текст in диалог]
-            with open(os.path.join(self.dir, HISTORY_DIR, имя), "w",
-                      encoding="utf-8") as файл:
-                json.dump(данные, файл, ensure_ascii=False, indent=2)
-            return имя
-        except Exception:
-            return None
+        if not диалог:
+            return
+        имя = datetime.datetime.now().strftime("сессия_%d-%m-%Y_%H-%M.json")
+        данные = [{"кто": кто, "текст": текст} for кто, текст in диалог]
+        self._записать(os.path.join(self.dir, HISTORY_DIR, имя), данные)
+        if self.fb:
+            ключ = имя.replace(".", "-")
+            self.fb.залить("sessions/" + ключ,
+                           {"дата": имя, "сообщения": данные})
 
     def список_сессий(self):
         папка = os.path.join(self.dir, HISTORY_DIR)
@@ -309,6 +490,32 @@ class Logic:
         except Exception:
             return "Похоже, нет доступа к интернету, сэр."
 
+    def ии_ответ(self, текст, контекст):
+        """Настоящий диалог через ИИ. Работает, если вписан КЛЮЧ_ИИ."""
+        if not КЛЮЧ_ИИ:
+            return None
+        try:
+            сообщения = [{"role": "system", "content":
+                "Ты — МАРК-85, ИИ-ассистент в стиле Джарвиса. "
+                "Отвечай кратко, по делу и обращайся к собеседнику «сэр»."}]
+            for кто, т in (контекст or []):
+                роль = "assistant" if кто == "МАРК-85" else "user"
+                сообщения.append({"role": роль, "content": т})
+            сообщения.append({"role": "user", "content": текст})
+            тело = json.dumps({"model": ИИ_МОДЕЛЬ,
+                               "messages": сообщения}).encode("utf-8")
+            запрос = urllib.request.Request(
+                OPENROUTER_URL, data=тело, method="POST",
+                headers={"Authorization": "Bearer " + КЛЮЧ_ИИ,
+                         "Content-Type": "application/json"})
+            with urllib.request.urlopen(запрос, timeout=30) as ответ:
+                данные = json.load(ответ)
+            результат = данные["choices"][0]["message"]["content"].strip()
+            return результат or None
+        except Exception:
+            traceback.print_exc()
+            return None
+
     def открыть(self, текст):
         if not IS_ANDROID:
             return "Приложения открываются только на телефоне, сэр."
@@ -343,7 +550,8 @@ class Logic:
         if not IS_ANDROID:
             return "Поиск работает только на телефоне, сэр."
         try:
-            url = "https://www.google.com/search?q=" + urllib.parse.quote(запрос)
+            url = ("https://www.google.com/search?q="
+                   + urllib.parse.quote(запрос))
             интент = Intent(Intent.ACTION_VIEW)
             интент.setData(Uri.parse(url))
             интент.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -352,7 +560,7 @@ class Logic:
         except Exception:
             return "Не смог открыть браузер, сэр."
 
-    def ответ(self, текст):
+    def ответ(self, текст, контекст=None):
         """Возвращает ответ или служебную строку интерфейсу."""
         т = текст.strip().lower()
         if not т:
@@ -378,7 +586,7 @@ class Logic:
             if not факты:
                 return "Пока я ничего не запоминал, сэр."
             return "Вот что я помню: " + "; ".join(факты)
-        if т in ("забудь всё", "стереть память", "забудь все"):
+        if т in ("забудь всё", "забудь все", "стереть память"):
             self.memory = {"факты": []}
             self.сохранить_память()
             return "Память очищена, сэр."
@@ -390,8 +598,8 @@ class Logic:
             return "Сейчас " + datetime.datetime.now().strftime("%H:%M") + "."
         if ("какая дата" in т or "какой сегодня день" in т
                 or "какое сегодня число" in т):
-            return ("Сегодня " + datetime.datetime.now().strftime("%d.%m.%Y")
-                    + ".")
+            return ("Сегодня "
+                    + datetime.datetime.now().strftime("%d.%m.%Y") + ".")
         результат = решить(т)
         if результат:
             return результат
@@ -404,6 +612,9 @@ class Logic:
             return self.поиск(т[len("найди "):].strip())
         if т in ("что ты умеешь", "помощь", "команды"):
             return СПРАВКА
+        живой = self.ии_ответ(текст, контекст)
+        if живой:
+            return живой
         return random.choice(FALLBACK)
 
 
@@ -412,44 +623,136 @@ class MarkApp(App):
 
     def build(self):
         self.фон = get_color_from_hex(BG)
-        from kivy.core.window import Window
         Window.clearcolor = self.фон
-        self.logic = Logic(self.user_data_dir)
+        self.fb = Firebase()
+        self.logic = Logic(self.user_data_dir, self.fb)
         self.диалог = []
         self.tts = TTSBridge()
         self.speech = SpeechBridge(self.на_речь)
         self.корень = BoxLayout(orientation="vertical", padding=8, spacing=6)
+        аккаунт = self.logic.загрузить_аккаунт()
+        if аккаунт and аккаунт.get("refresh") and self.fb.настроен():
+            # тихий вход по сохранённому сеансу
+            if self.fb.обновить_токен(аккаунт["refresh"]):
+                self.logic.сохранить_аккаунт()
+                self.logic.подтянуть_облако()
+        if аккаунт:
+            self.показать_основное()
+        else:
+            self.экран_входа()
+        return self.корень
+
+    # ---------------- вход / регистрация ----------------
+    def экран_входа(self):
+        блок = BoxLayout(orientation="vertical", spacing=10, padding=30)
+        блок.add_widget(Label(
+            text="[color=" + ACCENT + "][b]МАРК-85[/b][/color]\n\n"
+                 "[color=" + TEXT_C + "]Вход по почте.\nВаши данные "
+                 "переносятся между телефонами.[/color]",
+            markup=True, font_size="18sp", halign="center"))
+        self.поле_почты = TextInput(multiline=False, font_size="16sp",
+                                    size_hint=(1, None), height=48,
+                                    hint_text="почта",
+                                    background_color=get_color_from_hex(PANEL),
+                                    foreground_color=get_color_from_hex(TEXT_C))
+        self.поле_пароля = TextInput(multiline=False, font_size="16sp",
+                                     size_hint=(1, None), height=48,
+                                     password=True, hint_text="пароль",
+                                     background_color=get_color_from_hex(PANEL),
+                                     foreground_color=get_color_from_hex(TEXT_C))
+        блок.add_widget(self.поле_почты)
+        блок.add_widget(self.поле_пароля)
+        self.статус = Label(text="", font_size="14sp",
+                            color=get_color_from_hex(DIM), halign="center")
+        блок.add_widget(self.статус)
+        войти = Button(text="ВОЙТИ", size_hint=(1, None), height=50,
+                       background_normal="",
+                       background_color=get_color_from_hex(ACCENT_DARK),
+                       color=get_color_from_hex(ACCENT))
+        войти.bind(on_release=lambda i: self.вход(False))
+        создать = Button(text="СОЗДАТЬ АККАУНТ", size_hint=(1, None),
+                         height=50, background_normal="",
+                         background_color=get_color_from_hex(ACCENT_DARK),
+                         color=get_color_from_hex(ACCENT))
+        создать.bind(on_release=lambda i: self.вход(True))
+        блок.add_widget(войти)
+        блок.add_widget(создать)
+        без_облака = Button(text="РАБОТАТЬ БЕЗ ОБЛАКА",
+                            size_hint=(1, None), height=40,
+                            background_normal="",
+                            background_color=get_color_from_hex(BG),
+                            color=get_color_from_hex(DIM),
+                            font_size="13sp")
+        без_облака.bind(on_release=lambda i: self.показать_основное())
+        блок.add_widget(без_облака)
+        self.корень.add_widget(блок)
+
+    def вход(self, регистрация):
+        почта = self.поле_почты.text.strip()
+        пароль = self.поле_пароля.text
+        if "@" not in почта or "." not in почта:
+            self.статус.text = "Похоже, почта указана неверно."
+            return
+        if len(пароль) < 6:
+            self.статус.text = "Пароль: минимум 6 символов."
+            return
+        self.статус.text = "Связываюсь с сервером..."
+        результат = (self.fb.регистрация(почта, пароль) if регистрация
+                     else self.fb.вход(почта, пароль))
+        if результат is True:
+            self.logic.сохранить_аккаунт()
+            self.logic.подтянуть_облако()
+            self.корень.clear_widgets()
+            self.показать_основное()
+        else:
+            self.статус.text = результат or "Не удалось войти, сэр."
+
+    def показать_основное(self):
+        self.корень.clear_widgets()
         self.шапка()
         if self.logic.config.get("кодовое_слово"):
             self.экран_чата()
         else:
             self.экран_регистрации()
-        return self.корень
 
     # ---------------- шапка ----------------
     def шапка(self):
-        полоса = BoxLayout(size_hint=(1, None), height=48, spacing=8)
+        полоса = BoxLayout(size_hint=(1, None), height=48, spacing=6)
         название = Label(
             text="[color=" + ACCENT + "][b]МАРК-85[/b][/color]",
-            markup=True, font_size="22sp", size_hint=(0.6, 1),
+            markup=True, font_size="22sp", size_hint=(0.45, 1),
             halign="left", valign="middle")
         название.bind(size=lambda i, s: setattr(название, "text_size", s))
         кнопка_ист = Button(
             text="ИСТОРИЯ", size_hint=(0.25, 1),
-            background_normal="", background_color=get_color_from_hex(ACCENT_DARK),
-            color=get_color_from_hex(ACCENT))
+            background_normal="",
+            background_color=get_color_from_hex(ACCENT_DARK),
+            color=get_color_from_hex(ACCENT), font_size="13sp")
         кнопка_ист.bind(on_release=lambda i: self.окно_истории())
-        кнопка_настр = Button(
+        кнопка_сброс = Button(
             text="СБРОС", size_hint=(0.15, 1),
-            background_normal="", background_color=get_color_from_hex(ACCENT_DARK),
-            color=get_color_from_hex(ACCENT))
-        кнопка_настр.bind(on_release=self.сброс)
+            background_normal="",
+            background_color=get_color_from_hex(ACCENT_DARK),
+            color=get_color_from_hex(ACCENT), font_size="13sp")
+        кнопка_сброс.bind(on_release=self.сброс)
+        кнопка_выход = Button(
+            text="ВЫХОД", size_hint=(0.15, 1),
+            background_normal="",
+            background_color=get_color_from_hex(ACCENT_DARK),
+            color=get_color_from_hex(ACCENT), font_size="13sp")
+        кнопка_выход.bind(on_release=self.выйти_аккаунт)
         полоса.add_widget(название)
         полоса.add_widget(кнопка_ист)
-        полоса.add_widget(кнопка_настр)
+        полоса.add_widget(кнопка_сброс)
+        полоса.add_widget(кнопка_выход)
         self.корень.add_widget(полоса)
 
-    # ---------------- регистрация ----------------
+    def выйти_аккаунт(self, кнопка):
+        self.logic.выйти()
+        self.корень.clear_widgets()
+        self.экран_входа()
+
+    # ---------------- регистрация (кодовое слово) ----------------
     def экран_регистрации(self):
         блок = BoxLayout(orientation="vertical", spacing=12, padding=30)
         блок.add_widget(Label(
@@ -457,9 +760,9 @@ class MarkApp(App):
                  "[color=" + TEXT_C + "]Придумайте кодовое слово доступа.\n"
                  "Оно останется только на этом телефоне.[/color]",
             markup=True, font_size="18sp", halign="center"))
-        self.поле_кода = TextInput(multiline=False, password=False,
-                                   font_size="18sp", size_hint=(1, None),
-                                   height=48, background_color=get_color_from_hex(PANEL),
+        self.поле_кода = TextInput(multiline=False, font_size="18sp",
+                                   size_hint=(1, None), height=48,
+                                   background_color=get_color_from_hex(PANEL),
                                    foreground_color=get_color_from_hex(TEXT_C))
         блок.add_widget(self.поле_кода)
         кнопка = Button(text="СОЗДАТЬ КОД", size_hint=(1, None), height=52,
@@ -478,17 +781,48 @@ class MarkApp(App):
             self.корень.clear_widgets()
             self.шапка()
             self.экран_чата()
-            self.добавить("МАРК-85",
-                          "МАРК-85 активен. Код принят, сэр. Скажите или "
-                          "напишите что-нибудь — или нажмите микрофон.")
+            self.добавить(
+                "МАРК-85",
+                "МАРК-85 активен. Код принят, сэр. Скажите или напишите "
+                "что-нибудь — или нажмите микрофон.")
 
     def сброс(self, кнопка):
+        """Сброс кодового слова с подтверждением. Не закрывает приложение."""
         try:
-            if os.path.exists(self.logic.config_path):
-                os.remove(self.logic.config_path)
+            блок = BoxLayout(orientation="vertical", spacing=10, padding=10)
+            блок.add_widget(Label(
+                text="Сбросить кодовое слово и вернуться\nк регистрации?",
+                halign="center", font_size="16sp"))
+            ряд = BoxLayout(spacing=10, size_hint=(1, None), height=48)
+            да = Button(text="ДА, СБРОСИТЬ", background_normal="",
+                        background_color=get_color_from_hex(ACCENT_DARK),
+                        color=get_color_from_hex(ACCENT))
+            нет = Button(text="ОТМЕНА", background_normal="",
+                         background_color=get_color_from_hex(ACCENT_DARK),
+                         color=get_color_from_hex(TEXT_C))
+            ряд.add_widget(да)
+            ряд.add_widget(нет)
+            блок.add_widget(ряд)
+            окно = Popup(title="Сброс", content=блок,
+                         size_hint=(0.85, 0.4), auto_dismiss=False)
+            нет.bind(on_release=окно.dismiss)
+
+            def подтвердить(i):
+                окно.dismiss()
+                try:
+                    if os.path.exists(self.logic.config_path):
+                        os.remove(self.logic.config_path)
+                except Exception:
+                    pass
+                self.logic.config = {}
+                self.корень.clear_widgets()
+                self.шапка()
+                self.экран_регистрации()
+
+            да.bind(on_release=подтвердить)
+            окно.open()
         except Exception:
-            pass
-        App.get_running_app().stop()
+            traceback.print_exc()
 
     # ---------------- чат ----------------
     def экран_чата(self):
@@ -511,7 +845,7 @@ class MarkApp(App):
         кнопка_мик = Button(text="МИКРОФОН", size_hint=(0.3, 1),
                             background_normal="",
                             background_color=get_color_from_hex(ACCENT_DARK),
-                            color=get_color_from_hex(ACCENT))
+                            color=get_color_from_hex(ACCENT), font_size="12sp")
         кнопка_мик.bind(on_release=lambda i: self.микрофон())
         низ.add_widget(self.поле)
         низ.add_widget(кнопка_отп)
@@ -520,6 +854,8 @@ class MarkApp(App):
         self.корень.add_widget(низ)
 
     def добавить(self, кто, текст):
+        """Сообщение отдельной строкой с высотой по тексту —
+        наложений больше не будет."""
         время = datetime.datetime.now().strftime("%H:%M")
         безопасный = текст.replace("[", "(").replace("]", ")")
         цвет_текста = ACCENT if кто == "МАРК-85" else TEXT_C
@@ -528,16 +864,19 @@ class MarkApp(App):
         метка.text = ("[color=" + DIM + "][" + кто + " · " + время +
                       "][/color]\n[color=" + цвет_текста + "]" +
                       безопасный + "[/color]")
-
-        def подстрой(i, s):
-            i.text_size = (s[0], None)
-
-        метка.bind(size=подстрой)
+        метка.bind(width=lambda i, w: setattr(i, "text_size", (w, None)))
+        метка.bind(texture_size=lambda i, s: setattr(i, "height", s[1]))
         self.сетка.add_widget(метка)
         self.диалог.append((кто, текст))
+        Clock.schedule_once(
+            lambda dt: setattr(self.чат, "scroll_y", 0), 0.1)
 
     def обработать(self, текст):
-        ответ = self.logic.ответ(текст)
+        try:
+            ответ = self.logic.ответ(текст, self.диалог[-6:])
+        except Exception:
+            traceback.print_exc()
+            ответ = "Сбой в одном из модулей, сэр. Уже разбираюсь."
         if ответ is None:
             return
         if ответ == "OPEN_HISTORY":
@@ -570,48 +909,54 @@ class MarkApp(App):
             self.tts.say("Микрофон недоступен, сэр")
 
     def на_речь(self, текст):
-        from kivy.clock import Clock
         Clock.schedule_once(lambda dt: self.обработать(текст), 0)
 
     # ---------------- история ----------------
     def окно_истории(self):
-        блок = BoxLayout(orientation="vertical", spacing=8, padding=10)
-        сетка = GridLayout(cols=2, size_hint=(1, None), spacing=6)
-        сетка.bind(minimum_height=сетка.setter("height"))
-        просмотр = ScrollView()
-        просмотр.add_widget(сетка)
-        показ = Label(text="", markup=True, font_size="14sp",
-                      halign="left", valign="top", size_hint=(1, 1.6),
-                      color=get_color_from_hex(TEXT_C))
-        показ.bind(size=lambda i, s: setattr(i, "text_size", s))
+        try:
+            блок = BoxLayout(orientation="vertical", spacing=8, padding=10)
+            сетка = GridLayout(cols=2, size_hint=(1, None), spacing=6)
+            сетка.bind(minimum_height=сетка.setter("height"))
+            просмотр = ScrollView()
+            просмотр.add_widget(сетка)
+            показ = Label(text="", markup=True, font_size="14sp",
+                          halign="left", valign="top",
+                          size_hint=(1, 1.6),
+                          color=get_color_from_hex(TEXT_C))
 
-        def открыть_файл(i):
-            показ.text = self.logic.прочитать_сессию(i.text)
+            def открыть_файл(i):
+                try:
+                    показ.text = self.logic.прочитать_сессию(i.text)
+                except Exception:
+                    показ.text = "Не удалось прочитать сессию."
 
-        for имя in self.logic.списка_сессий():
-            кнопка = Button(text=имя, size_hint=(1, None), height=42,
-                            background_normal="",
-                            background_color=get_color_from_hex(ACCENT_DARK),
-                            color=get_color_from_hex(ACCENT))
-            кнопка.bind(on_release=открыть_файл)
-            сетка.add_widget(кнопка)
-        if not self.logic.списка_сессий():
-            показ.text = "Пока нет сохранённых переписок."
-        блок.add_widget(просмотр)
-        блок.add_widget(показ)
-        закрыть = Button(text="ЗАКРЫТЬ", size_hint=(1, None), height=46,
-                         background_normal="",
-                         background_color=get_color_from_hex(ACCENT_DARK),
-                         color=get_color_from_hex(ACCENT))
-        блок.add_widget(закрыть)
-        окно = Popup(title="История переписок",
-                     content=блок, size_hint=(0.92, 0.92))
-        закрыть.bind(on_release=окно.dismiss)
-        окно.open()
+            имена = self.logic.списка_сессий()
+            for имя in имена:
+                кнопка = Button(text=имя, size_hint=(1, None), height=42,
+                                background_normal="",
+                                background_color=get_color_from_hex(ACCENT_DARK),
+                                color=get_color_from_hex(ACCENT),
+                                font_size="11sp")
+                кнопка.bind(on_release=открыть_файл)
+                сетка.add_widget(кнопка)
+            if not имена:
+                показ.text = "Пока нет сохранённых переписок."
+            блок.add_widget(просмотр)
+            блок.add_widget(показ)
+            закрыть = Button(text="ЗАКРЫТЬ", size_hint=(1, None), height=46,
+                             background_normal="",
+                             background_color=get_color_from_hex(ACCENT_DARK),
+                             color=get_color_from_hex(ACCENT))
+            блок.add_widget(закрыть)
+            окно = Popup(title="История переписок",
+                         content=блок, size_hint=(0.92, 0.92))
+            закрыть.bind(on_release=окно.dismiss)
+            окно.open()
+        except Exception:
+            traceback.print_exc()
 
     def on_stop(self):
-        if self.диалог:
-            self.logic.сохранить_сессию(self.диалог)
+        self.logic.сохранить_сессию(self.диалог)
 
 
 if __name__ == "__main__":
